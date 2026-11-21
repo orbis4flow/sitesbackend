@@ -38,10 +38,10 @@ const RULES = {
   BRAND_NAME: process.env.BRAND_NAME || 'Kivo',
   BRAND_DOMAIN: process.env.BRAND_DOMAIN || 'kivobinary.com',
 
-  /* The rails collect shillings, so this is shillings: USD 10 at the rate
+  /* The rails collect shillings, so this is shillings: USD 5 at the rate
      below. The customer types dollars and never sees this figure except
      on the line that says what the phone will actually be debited. */
-  MIN_DEPOSIT_MINOR: 129000,       /* KES 1,290, i.e. USD 10 */
+  MIN_DEPOSIT_MINOR: 64500,        /* KES 645, i.e. USD 5 */
   MAX_DEPOSIT_MINOR: 15000000,     /* KES 150,000 */
   /* Withdrawals are requested in USD cents, which is what the balance is
      held in and, now, what the whole product is quoted in. */
@@ -58,7 +58,7 @@ const RULES = {
      sent over the wrong chain is gone. */
   USDT_ADDRESS: process.env.USDT_ADDRESS || 'TLEDGCXYvTkUdEUYdCY7oHRN9vRKfWkngq',
   USDT_NETWORK: 'TRC-20',
-  MIN_USDT_MINOR: 1000,            /* USD 10, and USDT is quoted 1:1 */
+  MIN_USDT_MINOR: 500,             /* USD 5, and USDT is quoted 1:1 */
 
   /* Render puts a proxy in front of the service, so the real client IP
      arrives in X-Forwarded-For. Without this, rate limiting sees one
