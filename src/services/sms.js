@@ -38,23 +38,23 @@ import { env } from '../config/env.js';
 const GATEWAYS = [africastalking];
 
 /** Whichever is configured, in order of preference. null when none is. */
-export function gateway() {
-  return GATEWAYS.find(g => g.configured()) || null;
+export function gateway(site = null) {
+  return GATEWAYS.find(g => g.configured(site)) || null;
 }
 
-export function smsConfigured() {
-  return !!gateway();
+export function smsConfigured(site = null) {
+  return !!gateway(site);
 }
 
 /** What a message will say it came from, or null when nothing can send. */
-export function smsSender() {
-  const g = gateway();
-  return g ? g.sender() : null;
+export function smsSender(site = null) {
+  const g = gateway(site);
+  return g ? g.sender(site) : null;
 }
 
 /** "Africa's Talking" | null — for the console and the logs. */
-export function smsProvider() {
-  const g = gateway();
+export function smsProvider(site = null) {
+  const g = gateway(site);
   return g ? g.label : null;
 }
 
@@ -65,8 +65,8 @@ export function smsProvider() {
  * status is 'sent', 'off' (nothing configured), 'refused' (a gateway
  * answered and said no) or 'down' (it did not answer).
  */
-export async function sendSms(to, message) {
-  const g = gateway();
+export async function sendSms(to, message, site = null) {
+  const g = gateway(site);
   if (!g) {
     return { ok: false, status: 'off', detail: 'No SMS gateway is configured' };
   }
@@ -78,7 +78,7 @@ export async function sendSms(to, message) {
     return { ok: false, status: 'refused', provider: g.label, detail: `Not a phone number: ${to}` };
   }
 
-  const out = await g.send(mobile, String(message || '').slice(0, 900));
+  const out = await g.send(mobile, String(message || '').slice(0, 900), site);
   return { ...out, provider: g.label };
 }
 
@@ -87,8 +87,8 @@ export async function sendSms(to, message) {
  * result back but is expected to ignore it: this is the fire-and-forget
  * door, used by anything on a money path.
  */
-export async function sendSmsLogged(to, message, { userId, reference, what } = {}) {
-  const out = await sendSms(to, message);
+export async function sendSmsLogged(to, message, { userId, reference, what, site } = {}) {
+  const out = await sendSms(to, message, site);
 
   if (out.status === 'off') return out;          /* silence is configured */
 

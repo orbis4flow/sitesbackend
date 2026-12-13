@@ -20,13 +20,14 @@
    Form-encoded rather than JSON, and the API key rides in a header
    rather than the body: that is their v1 API, not a preference.
    ============================================================ */
-import { env } from '../config/env.js';
+import { atFor } from '../config/env.js';
 
 export const label = "Africa's Talking";
 const TIMEOUT_MS = 8000;
 
-export function configured() {
-  return !!(env.AFRICASTALKING_USERNAME && env.AFRICASTALKING_API_KEY);
+export function configured(site = null) {
+  const c = atFor(site);
+  return !!(c.username && c.apiKey);
 }
 
 /* Their default when nothing is registered. Named here rather than left
@@ -34,12 +35,12 @@ export function configured() {
    from, which is the thing an operator needs to check. */
 const SHARED = 'AFRICASTKNG';
 
-export function sender() {
+export function sender(site = null) {
   /* Sandbox has no registered sender IDs and never will, so what a
      message actually arrives as there is their shared shortcode
      whatever is configured. Reporting the configured one would be the
      console telling an operator something that is not true. */
-  return (isSandbox() ? '' : env.AFRICASTALKING_SENDER_ID) || SHARED;
+  return (isSandbox(site) ? '' : atFor(site).senderId) || SHARED;
 }
 
 /* A sandbox username only works against the sandbox host, and a live one
@@ -47,14 +48,14 @@ export function sender() {
    asking for a second setting removes the one mistake this pair can
    make: a live key pointed at the sandbox answers politely and delivers
    nothing. */
-function baseUrl() {
-  return env.AFRICASTALKING_USERNAME === 'sandbox'
+function baseUrl(site) {
+  return atFor(site).username === 'sandbox'
     ? 'https://api.sandbox.africastalking.com/version1'
     : 'https://api.africastalking.com/version1';
 }
 
-export function isSandbox() {
-  return env.AFRICASTALKING_USERNAME === 'sandbox';
+export function isSandbox(site = null) {
+  return atFor(site).username === 'sandbox';
 }
 
 /* 100 processed, 101 sent, 102 queued — all three mean they have it.
@@ -93,8 +94,8 @@ const REASONS = {
    by somebody who could not see they had not copied the key. Caught
    before the request, so the answer is that sentence rather than a
    ByteString error nobody can act on. */
-function unusable() {
-  const key = env.AFRICASTALKING_API_KEY || '';
+function unusable(site) {
+  const key = atFor(site).apiKey || '';
   if (!/^[\x21-\x7e]+$/.test(key)) {
     return 'The API key is not something that can be sent in a header ' +
       '— it is probably the masked value from the dashboard, not the key';
@@ -102,19 +103,20 @@ function unusable() {
   return null;
 }
 
-function shape() {
-  const key = env.AFRICASTALKING_API_KEY || '';
+function shape(site) {
+  const key = atFor(site).apiKey || '';
   const prefix = key.startsWith('atsk_') ? 'atsk_ prefix' : 'no atsk_ prefix';
   const masked = /^[•*•.]+$/.test(key) ? ', and it is all dots — the dashboard masks the key, so it has to be copied from the reveal' : '';
-  return `configured: username "${env.AFRICASTALKING_USERNAME}", key ${key.length} chars, ${prefix}${masked}`;
+  return `configured: username "${atFor(site).username}", key ${key.length} chars, ${prefix}${masked}`;
 }
 
-export async function send(mobile, message) {
-  const bad = unusable();
+export async function send(mobile, message, site = null) {
+  const cfg = atFor(site);
+  const bad = unusable(site);
   if (bad) return { ok: false, status: 'refused', detail: bad };
 
   const body = new URLSearchParams({
-    username: env.AFRICASTALKING_USERNAME,
+    username: cfg.username,
     /* They want it international, with the plus. sms.js hands over bare
        digits, which is the one shape every caller here agrees on. */
     to: '+' + mobile,
@@ -127,18 +129,18 @@ export async function send(mobile, message) {
      sender is dropped instead, the message goes out under their shared
      shortcode, and the test that was meant to prove the key works
      proves it. */
-  if (env.AFRICASTALKING_SENDER_ID && !isSandbox()) {
-    body.set('from', env.AFRICASTALKING_SENDER_ID);
+  if (cfg.senderId && !isSandbox(site)) {
+    body.set('from', cfg.senderId);
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
-    const res = await fetch(`${baseUrl()}/messaging`, {
+    const res = await fetch(`${baseUrl(site)}/messaging`, {
       method: 'POST',
       headers: {
-        apiKey: env.AFRICASTALKING_API_KEY,
+        apiKey: cfg.apiKey,
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json'
       },
@@ -152,7 +154,7 @@ export async function send(mobile, message) {
       return {
         ok: false,
         status: 'refused',
-        detail: `${isSandbox() ? 'sandbox' : 'live'} host refused the key ` +
+        detail: `${isSandbox(site) ? 'sandbox' : 'live'} host refused the key ` +
           `(HTTP ${res.status}${text ? ': ' + text.replace(/\s+/g, ' ').slice(0, 90) : ''})`
       };
     }
@@ -178,8 +180,8 @@ export async function send(mobile, message) {
        been registered with the networks, so say so: the raw line reads
        "Sent to 0/1 Total Cost: 0", which explains nothing to anybody. */
     if (!first) {
-      const why = env.AFRICASTALKING_SENDER_ID && !isSandbox()
-        ? ` — the sender ID "${env.AFRICASTALKING_SENDER_ID}" is probably not registered with the networks yet`
+      const why = cfg.senderId && !isSandbox(site)
+        ? ` — the sender ID "${cfg.senderId}" is probably not registered with the networks yet`
         : '';
       return {
         ok: false,
@@ -194,7 +196,7 @@ export async function send(mobile, message) {
         ok: true,
         status: 'sent',
         detail: `${first.status || 'Success'}${first.cost ? ', ' + first.cost : ''}` +
-          (isSandbox() ? ' (sandbox — it reaches the simulator, not the phone)' : ''),
+          (isSandbox(site) ? ' (sandbox — it reaches the simulator, not the phone)' : ''),
         messageId: first.messageId || null
       };
     }
@@ -219,17 +221,18 @@ export async function send(mobile, message) {
 /* The balance on the account: authenticated, cheap, and the number an
    operator actually wants before a demo — a gateway with no credit is
    "live" by every other measure and will still send nothing. */
-export async function check() {
-  const bad = unusable();
-  if (bad) return { status: 'auth', detail: `${bad} — ${shape()}` };
+export async function check(site = null) {
+  const cfg = atFor(site);
+  const bad = unusable(site);
+  if (bad) return { status: 'auth', detail: `${bad} — ${shape(site)}` };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const url = `${baseUrl()}/user?username=` +
-      encodeURIComponent(env.AFRICASTALKING_USERNAME);
+    const url = `${baseUrl(site)}/user?username=` +
+      encodeURIComponent(cfg.username);
     const res = await fetch(url, {
-      headers: { apiKey: env.AFRICASTALKING_API_KEY, Accept: 'application/json' },
+      headers: { apiKey: cfg.apiKey, Accept: 'application/json' },
       signal: controller.signal
     });
 
@@ -240,14 +243,14 @@ export async function check() {
        said goes on the row, along with which host was asked — that pair
        is usually the whole diagnosis. */
     const text = await res.text();
-    const where = isSandbox() ? 'sandbox' : 'live';
+    const where = isSandbox(site) ? 'sandbox' : 'live';
 
     if (res.status === 401 || res.status === 403) {
       return {
         status: 'auth',
         detail: `${where} host refused it (HTTP ${res.status}` +
           `${text ? ': ' + text.replace(/\s+/g, ' ').slice(0, 70) : ''})` +
-          ` — ${shape()}`
+          ` — ${shape(site)}`
       };
     }
     if (res.status >= 500) return { status: 'down', detail: `HTTP ${res.status}` };
@@ -257,7 +260,7 @@ export async function check() {
     const balance = body?.UserData?.balance;
     return {
       status: 'live',
-      detail: `Africa's Talking (${where}), sender ${sender()}` +
+      detail: `Africa's Talking (${where}), sender ${sender(site)}` +
         (balance ? `, ${balance}` : '')
     };
   } catch (err) {

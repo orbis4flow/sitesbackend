@@ -280,3 +280,94 @@ export const payheroCallbackSecret = crypto
   .update('payhero:callback:v1')
   .digest('hex')
   .slice(0, 40);
+
+/* ---------- per-site provider credentials ----------
+   One backend, several sites, and each site has its own PayHero account
+   and its own Africa's Talking app. The un-prefixed variables above
+   (PAYHERO_*, AFRICASTALKING_*) belong to Kivo, the primary site. Every
+   other site brings its own set under a prefix:
+
+     ZENY_PAYHERO_API_USERNAME / _API_PASSWORD / _BASIC_TOKEN / _CHANNEL_ID
+     ZENY_AFRICASTALKING_USERNAME / _API_KEY / _SENDER_ID
+     VERA_  — the same names, for verabinary.com
+
+   A site with none of its own PayHero variables set falls back to the
+   Kivo ones, so nothing stops working before the new keys are pasted in
+   — but that means its deposits land in Kivo's account, so the boot log
+   says so out loud (see siteCredentialReport). */
+const SITE_PREFIX = {
+  'zenytrade.com': 'ZENY',
+  'verabinary.com': 'VERA'
+};
+
+export function sitePrefix(host) {
+  const h = String(host || '').toLowerCase().replace(/^www\./, '');
+  return SITE_PREFIX[h] || '';
+}
+
+function siteVar(prefix, name) {
+  const raw = process.env[`${prefix}_${name}`];
+  return raw == null ? '' : unwrap(raw);
+}
+
+function siteHasAny(prefix, names) {
+  return !!prefix && names.some(n => siteVar(prefix, n));
+}
+
+const PAYHERO_NAMES = ['PAYHERO_API_USERNAME', 'PAYHERO_API_PASSWORD', 'PAYHERO_BASIC_TOKEN', 'PAYHERO_CHANNEL_ID'];
+const AT_NAMES = ['AFRICASTALKING_USERNAME', 'AFRICASTALKING_API_KEY', 'AFRICASTALKING_SENDER_ID'];
+
+/** PayHero token and channel for a site (host). Kivo / unknown host → defaults. */
+export function payheroFor(host) {
+  const prefix = sitePrefix(host);
+  if (!siteHasAny(prefix, PAYHERO_NAMES)) {
+    return {
+      token: payheroToken, channelId: env.PAYHERO_CHANNEL_ID,
+      source: payheroAuthSource, site: 'default', fallback: !!prefix
+    };
+  }
+  const basicSite = readBasicToken(siteVar(prefix, 'PAYHERO_BASIC_TOKEN'));
+  const u = siteVar(prefix, 'PAYHERO_API_USERNAME');
+  const p = siteVar(prefix, 'PAYHERO_API_PASSWORD');
+  const derivedSite = (u && p) ? Buffer.from(`${u}:${p}`).toString('base64') : '';
+  return {
+    token: basicSite.token || derivedSite,
+    channelId: siteVar(prefix, 'PAYHERO_CHANNEL_ID'),
+    source: basicSite.token ? `${prefix}_PAYHERO_BASIC_TOKEN`
+      : derivedSite ? `${prefix} username and password` : 'nothing',
+    site: prefix, fallback: false
+  };
+}
+
+/** Africa's Talking username / key / sender for a site (host). */
+export function atFor(host) {
+  const prefix = sitePrefix(host);
+  if (!siteHasAny(prefix, AT_NAMES)) {
+    return {
+      username: env.AFRICASTALKING_USERNAME,
+      apiKey: env.AFRICASTALKING_API_KEY,
+      senderId: env.AFRICASTALKING_SENDER_ID,
+      site: 'default', fallback: !!prefix
+    };
+  }
+  return {
+    username: siteVar(prefix, 'AFRICASTALKING_USERNAME'),
+    apiKey: siteVar(prefix, 'AFRICASTALKING_API_KEY'),
+    senderId: siteVar(prefix, 'AFRICASTALKING_SENDER_ID'),
+    site: prefix, fallback: false
+  };
+}
+
+/** Lines for the boot log: which sites use their own keys and which borrow Kivo's. */
+export function siteCredentialReport() {
+  const lines = [];
+  for (const host of Object.keys(SITE_PREFIX)) {
+    const ph = payheroFor(host);
+    const at = atFor(host);
+    lines.push(`${host} payhero: ${ph.fallback
+      ? 'WARNING no own keys, using the default (Kivo) account'
+      : `${ph.source}, channel ${ph.channelId || 'NOT SET'}`}`);
+    lines.push(`${host} sms: ${at.fallback ? 'no own keys, using the default app' : at.username || 'not set'}`);
+  }
+  return lines;
+}

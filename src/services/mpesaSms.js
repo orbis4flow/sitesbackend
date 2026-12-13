@@ -2,6 +2,7 @@
 
 import crypto from 'node:crypto';
 import { sendSmsLogged, smsConfigured } from './sms.js';
+import { userSite } from '../lib/site.js';
 import { events } from '../lib/events.js';
 import { env } from '../config/env.js';
 
@@ -249,7 +250,8 @@ export function messageFor(
  */
 export async function notifyMovement(wallet, moved) {
   try {
-    if (!smsConfigured()) {
+    const site = await userSite(wallet?.userId);
+    if (!smsConfigured(site)) {
       return {
         ok: false,
         status: 'off'
@@ -285,6 +287,7 @@ export async function notifyMovement(wallet, moved) {
       {
         userId: wallet.userId,
         reference: moved.tx.reference,
+        site,
         what: `a ${BRAND} Wallet ${String(
           moved.tx.kind
         ).toLowerCase()} text`

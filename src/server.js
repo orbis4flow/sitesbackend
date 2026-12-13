@@ -12,7 +12,7 @@ import helmet from 'helmet';
 import pinoHttp from 'pino-http';
 import pino from 'pino';
 
-import { env, corsOrigins, payheroAuthSource, smsSource } from './config/env.js';
+import { env, corsOrigins, payheroAuthSource, smsSource, siteCredentialReport } from './config/env.js';
 import { originPermitted, liveDomains } from './lib/origins.js';
 import { events } from './lib/events.js';
 import { callbackUrl as payheroCallbackUrl } from './services/payhero.js';
@@ -167,6 +167,7 @@ const server = app.listen(env.PORT, () => {
      the first sign of a missing key is otherwise a presentation where no
      message arrives. */
   logger.info(`demo rail sms      ${smsSource}`);
+  for (const line of siteCredentialReport()) logger.info(`site credentials   ${line}`);
 });
 
 /* ---- crashes leave a note ----

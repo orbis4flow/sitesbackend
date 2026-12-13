@@ -18,7 +18,7 @@ import { events } from '../lib/events.js';
 import { newReference } from '../lib/reference.js';
 import { env, corsOrigins, payheroAuthSource, smsSource } from '../config/env.js';
 import { callbackUrl as payheroCallbackUrl } from '../services/payhero.js';
-import { PRIMARY_HOST } from '../lib/site.js';
+import { PRIMARY_HOST, userSite } from '../lib/site.js';
 import { refreshDomains } from '../lib/origins.js';
 
 const router = Router();
@@ -1098,7 +1098,7 @@ router.post('/users/:id/wallet/test-sms',
         });
       }
 
-      const out = await sendSms(to, testMessage(wallet.holderName));
+      const out = await sendSms(to, testMessage(wallet.holderName), await userSite(req.params.id));
       await audit(req, 'wallet.test_sms', req.params.id, {
         to, status: out.status, provider: out.provider || null
       });

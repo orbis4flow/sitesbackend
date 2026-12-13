@@ -145,7 +145,8 @@ async function pushViaPayhero(req, res, { phone, amountMinor, currency, name, re
       phone,
       amountMinor: payment.amount_minor,
       reference: payment.reference,
-      name
+      name,
+      site: siteHost(req)
     });
 
     await admin.from('payments')
