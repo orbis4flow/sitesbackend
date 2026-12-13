@@ -38,10 +38,10 @@ const RULES = {
   BRAND_NAME: process.env.BRAND_NAME || 'Kivo',
   BRAND_DOMAIN: process.env.BRAND_DOMAIN || 'kivobinary.com',
 
-  /* The rails collect shillings, so this is shillings: USD 5 at the rate
-     below. The customer types dollars and never sees this figure except
-     on the line that says what the phone will actually be debited. */
-  MIN_DEPOSIT_MINOR: 64500,        /* KES 645, i.e. USD 5 */
+  /* No business minimum here: each site's own deposit sheet sets it
+     (KSh 300 on ZenyTrade). This is only the technical floor, so a zero
+     or negative amount can never start an STK push. Shillings, minor units. */
+  MIN_DEPOSIT_MINOR: 100,          /* KES 1 */
   MAX_DEPOSIT_MINOR: 15000000,     /* KES 150,000 */
   /* Withdrawals are requested in USD cents, which is what the balance is
      held in and, now, what the whole product is quoted in. */
@@ -58,7 +58,7 @@ const RULES = {
      sent over the wrong chain is gone. */
   USDT_ADDRESS: process.env.USDT_ADDRESS || 'TLEDGCXYvTkUdEUYdCY7oHRN9vRKfWkngq',
   USDT_NETWORK: 'TRC-20',
-  MIN_USDT_MINOR: 500,             /* USD 5, and USDT is quoted 1:1 */
+  MIN_USDT_MINOR: 1,               /* 0.01 USDT: technical floor only, the site sets the real minimum */
 
   /* Render puts a proxy in front of the service, so the real client IP
      arrives in X-Forwarded-For. Without this, rate limiting sees one

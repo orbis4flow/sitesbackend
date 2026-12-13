@@ -38,7 +38,7 @@ const usdOf = minor => (Number(minor) / 100 / env.USD_RATE_KES).toFixed(2);
 
 const amountMinor = z.coerce.number().int()
   .refine(v => v >= env.MIN_DEPOSIT_MINOR,
-    `Minimum deposit is ${usdOf(env.MIN_DEPOSIT_MINOR)} USD`)
+    'Enter an amount to deposit')
   .refine(v => v <= env.MAX_DEPOSIT_MINOR,
     `Maximum deposit is ${usdOf(env.MAX_DEPOSIT_MINOR)} USD`);
 
