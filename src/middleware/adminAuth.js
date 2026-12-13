@@ -8,6 +8,7 @@
 import { admin } from '../lib/supabase.js';
 import { unauthorized, forbidden } from '../lib/errors.js';
 import { userForToken } from './auth.js';
+import { consoleSite, profileSite } from '../lib/site.js';
 
 /* The full set of roles that may open the console. This is the door;
    requireRole() below narrows individual actions once inside. The list
@@ -38,7 +39,7 @@ export async function requireStaff(req, _res, next) {
 
     const { data: profile } = await admin
       .from('profiles')
-      .select('id,email,display_name,role,status')
+      .select('id,email,display_name,role,status,domain_host')
       .eq('id', data.user.id)
       .single();
 
@@ -50,6 +51,22 @@ export async function requireStaff(req, _res, next) {
     if (profile.status === 'suspended') {
       throw forbidden('This account is suspended.');
     }
+
+    /* One console per site. Everyone but the developer account
+       (super_admin) belongs to exactly one site and is refused on any
+       other site's console. req.site is the site whose data this request
+       may touch: always the console's, and for staff always their own. */
+    const console_ = consoleSite(req);
+    const own = profileSite(profile.domain_host);
+    if (profile.role !== 'super_admin') {
+      if (console_ && console_ !== own) {
+        throw forbidden('This account does not belong to this console.');
+      }
+      req.site = own;
+    } else {
+      req.site = console_;
+    }
+    req.isDeveloper = profile.role === 'super_admin';
 
     req.user = data.user;
     req.operator = profile;
@@ -80,7 +97,8 @@ export async function audit(req, action, subject, detail) {
       actor_email: req.operator?.email || null,
       action,
       subject: subject || null,
-      detail: detail || null
+      detail: detail || null,
+      domain_host: req.site || null
     });
   } catch (err) {
     req.log?.error({ err, action }, 'could not write audit row');

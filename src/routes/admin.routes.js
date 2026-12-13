@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { admin } from '../lib/supabase.js';
 import { requireStaff, requireRole, audit, STAFF_ROLES } from '../middleware/adminAuth.js';
 import { validate } from '../middleware/validate.js';
-import { notFound, badRequest, conflict, HttpError } from '../lib/errors.js';
+import { notFound, badRequest, conflict, forbidden, HttpError } from '../lib/errors.js';
 import { reconcile } from './deposits.routes.js';
 import { checkAll } from '../services/health.js';
 import * as demo from '../services/mpesaDemo.js';
@@ -18,11 +18,47 @@ import { events } from '../lib/events.js';
 import { newReference } from '../lib/reference.js';
 import { env, corsOrigins, payheroAuthSource, smsSource } from '../config/env.js';
 import { callbackUrl as payheroCallbackUrl } from '../services/payhero.js';
-import { PRIMARY_HOST, userSite } from '../lib/site.js';
+import { PRIMARY_HOST, SITES, canonSite, profileSite, inSite, assertUserInSite, userSite } from '../lib/site.js';
 import { refreshDomains } from '../lib/origins.js';
 
 const router = Router();
 router.use(requireStaff);
+
+/* Only the developer account (role super_admin) may use these: they
+   reach across sites or expose how the platform itself is wired. */
+function developerOnly(req, _res, next) {
+  if (!req.isDeveloper) return next(forbidden('Only the developer account can do that.'));
+  next();
+}
+
+/* Every :id in this router belongs to some customer's data. Whatever the
+   route, refuse it before it runs when that customer is on another
+   site, so no handler below has to remember to check. */
+const OWNER_TABLE = {
+  payments: 'payments',
+  withdrawals: 'withdrawal_requests',
+  tickets: 'support_tickets',
+  verifications: 'kyc_submissions'
+};
+router.param('id', async (req, _res, next, id) => {
+  try {
+    if (!req.site) return next();
+    const seg = req.path.split('/')[1];
+    if (seg === 'users') {
+      await assertUserInSite(req, id, forbidden);
+    } else if (OWNER_TABLE[seg]) {
+      const { data } = await admin.from(OWNER_TABLE[seg]).select('user_id').eq('id', id).maybeSingle();
+      if (data?.user_id) await assertUserInSite(req, data.user_id, forbidden);
+    } else if (seg === 'sessions' || seg === 'copy-keys') {
+      const { data } = await admin.from(seg === 'sessions' ? 'sessions' : 'copy_keys')
+        .select('domain_host').eq('id', id).maybeSingle();
+      if (data && profileSite(data.domain_host) !== req.site) {
+        throw forbidden('That belongs to a different site.');
+      }
+    }
+    next();
+  } catch (err) { next(err); }
+});
 
 /* ---------------- who am I ---------------- */
 router.get('/me', (req, res) => {
@@ -32,7 +68,9 @@ router.get('/me', (req, res) => {
       id: req.operator.id,
       email: req.operator.email,
       name: req.operator.display_name || 'Operator',
-      role: req.operator.role
+      role: req.operator.role,
+      site: req.site || null,
+      developer: !!req.isDeveloper
     }
   });
 });
@@ -40,7 +78,7 @@ router.get('/me', (req, res) => {
 /* ---------------- dashboard ---------------- */
 router.get('/stats', async (req, res, next) => {
   try {
-    const { data, error } = await admin.rpc('admin_stats');
+    const { data, error } = await admin.rpc('admin_stats', { p_site: req.site || null });
     if (error) throw new HttpError(500, 'stats_failed', error.message);
     res.json({ ok: true, stats: data });
   } catch (err) { next(err); }
@@ -49,7 +87,7 @@ router.get('/stats', async (req, res, next) => {
 router.get('/daily', async (req, res, next) => {
   try {
     const days = Math.min(90, Math.max(7, Number(req.query.days) || 14));
-    const { data, error } = await admin.rpc('admin_daily', { p_days: days });
+    const { data, error } = await admin.rpc('admin_daily', { p_days: days, p_site: req.site || null });
     if (error) throw new HttpError(500, 'daily_failed', error.message);
     res.json({
       ok: true,
@@ -86,6 +124,7 @@ router.get('/users', async (req, res, next) => {
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1);
 
+    q = inSite(q, req.site);
     if (req.query.kyc && req.query.kyc !== 'all') q = q.eq('kyc_status', req.query.kyc);
     if (req.query.status && req.query.status !== 'all') q = q.eq('status', req.query.status);
 
@@ -309,11 +348,11 @@ router.get('/payments', async (req, res, next) => {
     if (req.query.provider && req.query.provider !== 'all') q = q.eq('provider', req.query.provider);
     /* One site's deposits. The primary site also owns the rows made
        before deposits recorded a site at all. */
-    if (req.query.site && req.query.site !== 'all') {
-      q = req.query.site === PRIMARY_HOST
-        ? q.or(`domain_host.is.null,domain_host.eq.${PRIMARY_HOST}`)
-        : q.eq('domain_host', String(req.query.site).replace(/[^a-z0-9.-]/gi, ''));
-    }
+    /* A console is pinned to its own site; only the developer account
+       with no console behind it may ask for another. */
+    const wantSite = req.site ||
+      (req.query.site && req.query.site !== 'all' ? canonSite(req.query.site) : null);
+    q = inSite(q, wantSite);
 
     const term = (req.query.q || '').trim();
     if (term) q = q.ilike('reference', `%${term.replace(/[%,()]/g, '')}%`);
@@ -420,6 +459,7 @@ router.get('/withdrawals', async (req, res, next) => {
       .order('created_at', { ascending: false })
       .limit(Math.min(200, Number(req.query.limit) || 120));
 
+    q = inSite(q, req.site);
     if (req.query.status && req.query.status !== 'all') q = q.eq('status', req.query.status);
 
     const { data, error, count } = await q;
@@ -503,7 +543,8 @@ router.get('/domains', async (req, res, next) => {
     if (error) throw new HttpError(500, 'domains_failed', error.message);
     res.json({
       ok: true,
-      domains: (data || []).map(d => ({
+      /* A console sees its own site's row, not the whole platform's. */
+      domains: (data || []).filter(d => !req.site || canonSite(d.host) === req.site).map(d => ({
         host: d.host,
         label: d.label,
         status: d.status,
@@ -517,6 +558,7 @@ router.get('/domains', async (req, res, next) => {
 });
 
 router.post('/domains',
+  developerOnly,
   requireRole('admin', 'super_admin', 'manager'),
   validate(z.object({
     host: z.string().trim().toLowerCase()
@@ -543,6 +585,7 @@ router.post('/domains',
   });
 
 router.patch('/domains/:host',
+  developerOnly,
   requireRole('admin', 'super_admin', 'manager'),
   validate(z.object({
     status: z.enum(['live', 'paused']).optional(),
@@ -596,10 +639,10 @@ async function withFigures(row) {
 
 router.get('/sessions', async (req, res, next) => {
   try {
-    const { data, error } = await admin
+    const { data, error } = await inSite(admin
       .from('sessions').select('*')
       .order('started_at', { ascending: false })
-      .limit(Math.min(100, Number(req.query.limit) || 40));
+      .limit(Math.min(100, Number(req.query.limit) || 40)), req.site);
     if (error) throw new HttpError(500, 'sessions_failed', error.message);
     res.json({ ok: true, sessions: await Promise.all((data || []).map(withFigures)) });
   } catch (err) { next(err); }
@@ -619,7 +662,7 @@ router.post('/sessions',
       const { data, error } = await admin.from('sessions').insert({
         channel: req.body.channel,
         handler: req.body.handler,
-        domain_host: req.body.domain || null,
+        domain_host: req.site || req.body.domain || null,
         note: req.body.note || null,
         ad_spend_minor: req.body.adSpendMinor,
         started_by: req.operator.id
@@ -662,17 +705,23 @@ router.post('/sessions/:id/end',
 
 router.get('/staff', requireRole('admin', 'super_admin', 'manager'), async (req, res, next) => {
   try {
-    const { data, error } = await admin
+    /* The developer sees every admin on every site; anyone else sees
+       only the admins of their own. */
+    let sq = admin
       .from('profiles')
-      .select('id,email,display_name,role,status,created_at,last_seen_at')
+      .select('id,email,display_name,role,status,domain_host,created_at,last_seen_at')
       .neq('role', 'customer')
       .order('created_at', { ascending: true });
+    if (!req.isDeveloper) sq = inSite(sq, req.site).neq('role', 'super_admin');
+    const { data, error } = await sq;
     if (error) throw new HttpError(500, 'staff_failed', error.message);
     res.json({
       ok: true,
+      sites: req.isDeveloper ? SITES : [req.site],
       staff: (data || []).map(p => ({
         id: p.id, name: p.display_name || (p.email || '').split('@')[0],
         email: p.email, role: p.role, status: p.status,
+        site: p.role === 'super_admin' ? 'all sites' : profileSite(p.domain_host),
         created: p.created_at, lastSeen: p.last_seen_at
       }))
     });
@@ -686,7 +735,15 @@ router.post('/staff',
   validate(z.object({
     email: z.string().trim().toLowerCase().email('That does not look like an email address'),
     name: z.string().trim().min(1, 'Enter their name').max(80),
-    role: z.enum(STAFF_ROLES)
+    /* No super_admin here: that is the developer account, made in the
+       database, and an admin must never be able to mint another one. */
+    role: z.enum(STAFF_ROLES.filter(r => r !== 'super_admin')),
+    /* Which site's console this admin may sign in to. */
+    site: z.enum(SITES),
+    /* Optional: with a password the account is created ready to use and
+       the developer hands the credentials over; without one, an
+       invitation is emailed. */
+    password: z.string().min(8, 'At least 8 characters').max(72).optional()
   })),
   async (req, res, next) => {
     try {
@@ -699,25 +756,30 @@ router.post('/staff',
 
       let userId = existing?.id;
       if (!userId) {
-        const { data, error } = await admin.auth.admin.inviteUserByEmail(req.body.email, {
-          data: { full_name: req.body.name }
-        });
-        if (error) throw new HttpError(400, 'invite_failed', error.message);
-        userId = data.user.id;
+        const made = req.body.password
+          ? await admin.auth.admin.createUser({
+              email: req.body.email, password: req.body.password,
+              email_confirm: true, user_metadata: { full_name: req.body.name }
+            })
+          : await admin.auth.admin.inviteUserByEmail(req.body.email, {
+              data: { full_name: req.body.name }
+            });
+        if (made.error) throw new HttpError(400, 'invite_failed', made.error.message);
+        userId = made.data.user.id;
       }
 
       const { data: profile, error: pErr } = await admin
         .from('profiles')
-        .update({ role: req.body.role, display_name: req.body.name })
+        .update({ role: req.body.role, display_name: req.body.name, domain_host: req.body.site })
         .eq('id', userId).select().maybeSingle();
       if (pErr) throw new HttpError(400, 'invite_failed', pErr.message);
 
-      await audit(req, 'staff.invite', userId, { email: req.body.email, role: req.body.role });
+      await audit(req, 'staff.invite', userId, { email: req.body.email, role: req.body.role, site: req.body.site });
       res.status(201).json({
         ok: true,
         staff: {
           id: userId, name: req.body.name, email: req.body.email,
-          role: req.body.role, status: profile?.status || 'active',
+          role: req.body.role, status: profile?.status || 'active', site: req.body.site,
           created: profile?.created_at, lastSeen: null
         }
       });
@@ -727,8 +789,9 @@ router.post('/staff',
 router.patch('/staff/:id',
   requireRole('super_admin'),
   validate(z.object({
-    role: z.enum(STAFF_ROLES.concat(['customer'])).optional(),
-    status: z.enum(['active', 'suspended']).optional()
+    role: z.enum(STAFF_ROLES.filter(r => r !== 'super_admin').concat(['customer'])).optional(),
+    status: z.enum(['active', 'suspended']).optional(),
+    site: z.enum(SITES).optional()
   })),
   async (req, res, next) => {
     try {
@@ -752,7 +815,9 @@ router.patch('/staff/:id',
       }
 
       const { data, error } = await admin
-        .from('profiles').update(req.body).eq('id', req.params.id).select().maybeSingle();
+        .from('profiles')
+        .update((({ site, ...rest }) => ({ ...rest, ...(site ? { domain_host: site } : {}) }))(req.body))
+        .eq('id', req.params.id).select().maybeSingle();
       if (error) throw new HttpError(400, 'staff_failed', error.message);
       if (!data) throw notFound('No such admin');
 
@@ -771,10 +836,10 @@ router.patch('/staff/:id',
 /* ---------------- audit trail ---------------- */
 router.get('/audit', requireRole('super_admin', 'admin'), async (req, res, next) => {
   try {
-    const { data } = await admin
+    const { data } = await inSite(admin
       .from('admin_audit').select('*')
       .order('created_at', { ascending: false })
-      .limit(Math.min(200, Number(req.query.limit) || 100));
+      .limit(Math.min(200, Number(req.query.limit) || 100)), req.site);
     res.json({ ok: true, entries: data || [] });
   } catch (err) { next(err); }
 });
@@ -790,12 +855,12 @@ router.get('/tickets',
       const status = ['open', 'answered', 'closed'].includes(req.query.status)
         ? req.query.status : 'open';
 
-      const { data, error } = await admin
+      const { data, error } = await inSite(admin
         .from('support_tickets')
         .select('*')
         .eq('status', status)
         .order('created_at', { ascending: status === 'open' })
-        .limit(100);
+        .limit(100), req.site);
       if (error) throw new HttpError(500, 'tickets_failed', error.message);
 
       const rows = data || [];
@@ -882,14 +947,14 @@ router.get('/verifications',
       const status = ['pending', 'approved', 'rejected'].includes(req.query.status)
         ? req.query.status : 'pending';
 
-      const { data, error } = await admin
+      const { data, error } = await inSite(admin
         .from('kyc_submissions')
         .select('*')
         .eq('status', status)
         /* Oldest first while pending: somebody has been waiting, and a
            newest-first queue is how they keep waiting. */
         .order('created_at', { ascending: status === 'pending' })
-        .limit(100);
+        .limit(100), req.site);
       if (error) throw new HttpError(500, 'verifications_failed', error.message);
 
       const rows = data || [];
@@ -1164,10 +1229,10 @@ const KEY_ROLES = ['super_admin', 'admin', 'manager', 'operator'];
 
 router.get('/copy-keys', requireRole(...KEY_ROLES), async (req, res, next) => {
   try {
-    const { data, error } = await admin
+    const { data, error } = await inSite(admin
       .from('copy_keys').select('*')
       .order('created_at', { ascending: false })
-      .limit(Math.min(500, Number(req.query.limit) || 200));
+      .limit(Math.min(500, Number(req.query.limit) || 200)), req.site);
     if (error) throw new HttpError(500, 'keys_failed', error.message);
 
     const rows = data || [];
@@ -1187,7 +1252,8 @@ router.post('/copy-keys',
       const rows = Array.from({ length: req.body.count }, () => ({
         key: newCopyKey(),
         note: req.body.note || null,
-        created_by: req.operator.id
+        created_by: req.operator.id,
+        domain_host: req.site || null
       }));
       const { data, error } = await admin.from('copy_keys').insert(rows).select();
       if (error) throw new HttpError(500, 'keys_failed', error.message);
@@ -1226,7 +1292,7 @@ router.post('/copy-keys/:id/revoke',
    What is up, and what has gone wrong lately. Staff-wide rather than
    admin-only: the person who notices a deposit is not arriving is
    usually the one answering the customer, not the one with the keys. */
-router.get('/health', async (req, res, next) => {
+router.get('/health', developerOnly, async (req, res, next) => {
   try {
     const services = await checkAll();
     res.json({
@@ -1275,6 +1341,7 @@ router.get('/health', async (req, res, next) => {
    Rate limited by role rather than by count: this spends real credit,
    and a page with a Run button is a page somebody will lean on. */
 router.post('/system/test-sms',
+  developerOnly,
   requireRole('super_admin', 'admin', 'manager'),
   validate(z.object({
     phone: z.string().min(6).max(20),
@@ -1336,7 +1403,7 @@ router.post('/system/test-sms',
     } catch (err) { next(err); }
   });
 
-router.get('/logs', async (req, res, next) => {
+router.get('/logs', developerOnly, async (req, res, next) => {
   try {
     const limit = Math.min(200, Number(req.query.limit) || 100);
     let q = admin.from('system_events').select('*')

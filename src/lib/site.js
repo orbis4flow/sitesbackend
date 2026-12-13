@@ -34,3 +34,52 @@ export async function userSite(userId) {
     return data?.domain_host || null;
   } catch { return null; }
 }
+
+/* ---------- consoles ----------
+   Each site has its own admin console on a subdomain of it
+   (superadmin.zenytrade.com, superadmin.verabinary.com, ...). A console
+   only shows its own site's data, and a staff account is bound to one
+   site. The developer account (role super_admin) is the only one that
+   is not. */
+export const SITES = [...new Set([PRIMARY_HOST, 'zenytrade.com', 'verabinary.com'])];
+
+/* "superadmin.zenytrade.com" and "zenytrade.com" are both zenytrade.com.
+   Anything that is not one of ours is null. */
+export function canonSite(host) {
+  const h = String(host || '').toLowerCase().replace(/^www\./, '');
+  if (!h) return null;
+  return SITES.find(s => h === s || h.endsWith('.' + s)) || null;
+}
+
+/* Which site's console made this request, read from the browser's
+   Origin (it cannot be set by page script). Null for a request with no
+   Origin, such as a server-to-server call. */
+export function consoleSite(req) {
+  const raw = req.get('origin') || '';
+  try { return canonSite(new URL(raw).hostname); } catch { return null; }
+}
+
+/* A profile with no recorded site belongs to the primary site. */
+export function profileSite(host) {
+  return canonSite(host) || PRIMARY_HOST;
+}
+
+/* Restrict a query to one site's rows. The primary site also owns rows
+   with no host recorded. site null = no restriction (developer, no
+   console). */
+export function inSite(q, site, col = 'domain_host') {
+  if (!site) return q;
+  return site === PRIMARY_HOST
+    ? q.or(`${col}.is.null,${col}.eq.${site}`)
+    : q.eq(col, site);
+}
+
+/* Throws unless this customer belongs to the console's site. */
+export async function assertUserInSite(req, userId, forbidden) {
+  if (!req.site) return;
+  const { data } = await admin.from('profiles').select('domain_host').eq('id', userId).maybeSingle();
+  if (!data) return;                      /* let the route 404 as it did */
+  if (profileSite(data.domain_host) !== req.site) {
+    throw forbidden('That account belongs to a different site.');
+  }
+}
