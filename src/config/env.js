@@ -45,7 +45,9 @@ const RULES = {
   MAX_DEPOSIT_MINOR: 15000000,     /* KES 150,000 */
   /* Withdrawals are requested in USD cents, which is what the balance is
      held in and, now, what the whole product is quoted in. */
-  MIN_WITHDRAWAL_MINOR: 1000,      /* USD 10 */
+  /* Technical floor only, like the deposit one: each site's own payout
+     form sets the real minimum (KSh 500 on ZenyTrade). */
+  MIN_WITHDRAWAL_MINOR: 100,       /* USD 1 */
 
   /* Local currency per 1 USD. A fixed rate is fine to launch on, but it
      leaks value in one direction as the real rate moves — replace it
