@@ -28,26 +28,32 @@ select p.domain_host,
  group by p.domain_host;
 
 -- ---- 2. DELETE ----
-begin;
-
-create temp table _gone on commit drop as
-  select id from public.profiles
+-- One DO block: it runs as a single transaction, so either everything is
+-- deleted or nothing is. (No temp table: the SQL editor does not keep one
+-- alive between statements.)
+do $$
+declare
+  gone uuid[];
+begin
+  select coalesce(array_agg(id), '{}') into gone
+    from public.profiles
    where role = 'customer'
      and domain_host in ('zenytrade.com', 'verabinary.com');
 
--- Rows that would otherwise survive their user.
-delete from public.system_events where user_id in (select id from _gone);
-delete from public.admin_audit   where domain_host in ('zenytrade.com', 'verabinary.com');
-delete from public.sessions      where domain_host in ('zenytrade.com', 'verabinary.com');
-delete from public.copy_keys     where domain_host in ('zenytrade.com', 'verabinary.com')
-                                    and redeemed_by is null;
+  -- Rows that would otherwise survive their user.
+  delete from public.system_events where user_id = any(gone);
+  delete from public.admin_audit   where domain_host in ('zenytrade.com', 'verabinary.com');
+  delete from public.sessions      where domain_host in ('zenytrade.com', 'verabinary.com');
+  delete from public.copy_keys     where domain_host in ('zenytrade.com', 'verabinary.com')
+                                      and redeemed_by is null;
 
--- The accounts. Everything keyed to them cascades (profiles, accounts,
--- ledger_entries, payments, withdrawal_requests, trades, auto_runs,
--- kyc_submissions, support_tickets, mpesa_demo_*).
-delete from auth.users where id in (select id from _gone);
+  -- The accounts. Everything keyed to them cascades (profiles, accounts,
+  -- ledger_entries, payments, withdrawal_requests, trades, auto_runs,
+  -- kyc_submissions, support_tickets, mpesa_demo_*).
+  delete from auth.users where id = any(gone);
 
-commit;
+  raise notice 'Deleted % customer accounts', coalesce(array_length(gone, 1), 0);
+end $$;
 
 -- Uploaded ID documents live in Storage, not in the database. Empty the
 -- KYC bucket for these users from Supabase -> Storage if you need them gone.
