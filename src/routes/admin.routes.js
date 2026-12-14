@@ -16,7 +16,7 @@ import { sendSms, smsConfigured, smsSender, smsProvider } from '../services/sms.
 import { testMessage, messageFor } from '../services/mpesaSms.js';
 import { events } from '../lib/events.js';
 import { newReference } from '../lib/reference.js';
-import { env, corsOrigins, payheroAuthSource, smsSource } from '../config/env.js';
+import { env, corsOrigins, payheroAuthSource, payheroFor, smsSource } from '../config/env.js';
 import { callbackUrl as payheroCallbackUrl } from '../services/payhero.js';
 import { PRIMARY_HOST, SITES, canonSite, profileSite, inSite, assertUserInSite, userSite } from '../lib/site.js';
 import { refreshDomains } from '../lib/origins.js';
@@ -1294,7 +1294,7 @@ router.post('/copy-keys/:id/revoke',
    usually the one answering the customer, not the one with the keys. */
 router.get('/health', developerOnly, async (req, res, next) => {
   try {
-    const services = await checkAll();
+    const services = await checkAll(req.site);
     res.json({
       ok: true,
       services,
@@ -1310,13 +1310,14 @@ router.get('/health', developerOnly, async (req, res, next) => {
         /* Where the M-Pesa credentials came from, never what they are.
            Two env vars configure the same thing, so which one won is
            worth being able to see. */
-        payheroAuth: payheroAuthSource,
-        payheroChannel: env.PAYHERO_CHANNEL_ID || null,
+        payheroAuth: req.site ? payheroFor(req.site).source : payheroAuthSource,
+        payheroChannel: (req.site ? payheroFor(req.site).channelId : env.PAYHERO_CHANNEL_ID) || null,
         /* Which SMS gateway will be used and why, in the same words the
            boot log prints. Never a key, only where it came from. */
-        smsGateway: smsSource,
-        smsProvider: smsProvider(),
-        smsSender: smsSender(),
+        smsGateway: req.site && smsConfigured(req.site)
+          ? `${smsProvider(req.site)}, sender ${smsSender(req.site)}` : smsSource,
+        smsProvider: smsProvider(req.site),
+        smsSender: smsSender(req.site),
         webhooks: {
           payhero: payheroCallbackUrl()
         }
@@ -1350,7 +1351,7 @@ router.post('/system/test-sms',
   })),
   async (req, res, next) => {
     try {
-      if (!smsConfigured()) {
+      if (!smsConfigured(req.site)) {
         throw badRequest('No SMS gateway is configured. Set either the three ' +
           'AFRICASTALKING_USERNAME and ' +
           'AFRICASTALKING_API_KEY on the API.');
@@ -1372,7 +1373,7 @@ router.post('/system/test-sms',
           }, { holderName: holder }, 0)
         : testMessage(holder);
 
-      const out = await sendSms(req.body.phone, message);
+      const out = await sendSms(req.body.phone, message, req.site);
 
       await audit(req, 'system.test_sms', null, {
         to: req.body.phone, kind: req.body.kind,
@@ -1393,8 +1394,8 @@ router.post('/system/test-sms',
         ok: out.ok,
         status: out.status,
         detail: out.detail,
-        provider: out.provider || smsProvider(),
-        sender: smsSender(),
+        provider: out.provider || smsProvider(req.site),
+        sender: smsSender(req.site),
         gateway: smsSource,
         messageId: out.messageId || null,
         to: req.body.phone,

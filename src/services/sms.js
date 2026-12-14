@@ -109,13 +109,13 @@ export async function sendSmsLogged(to, message, { userId, reference, what, site
    The gateway that would be used, not every gateway that could be: a
    console tile answers "can this send right now", and a second provider
    nobody is sending through is noise on a page read at 2am. */
-export async function checkSms() {
+export async function checkSms(site = null) {
   const started = Date.now();
-  const g = gateway();
+  const g = gateway(site);
   if (!g) return { status: 'off', detail: 'No SMS gateway is configured', ms: 0 };
 
   try {
-    const out = await g.check();
+    const out = await g.check(site);
     return { ...out, ms: Date.now() - started };
   } catch (err) {
     return {

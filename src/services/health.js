@@ -16,7 +16,8 @@
    console page that is asking about it.
    ============================================================ */
 import { admin } from '../lib/supabase.js';
-import { env, payheroToken } from '../config/env.js';
+import { env, payheroFor } from '../config/env.js';
+import { inSite } from '../lib/site.js';
 import { checkSms } from './sms.js';
 
 const TIMEOUT_MS = 6000;
@@ -65,8 +66,11 @@ export function checkSupabase() {
    exist. Credentials being accepted is the signal — whether the lookup
    finds anything is beside the point. 401/403 means the Basic token is
    wrong; anything else that answers means the service is up. */
-export function checkPayhero() {
+export function checkPayhero(site = null) {
   return timed(async () => {
+    const ph = payheroFor(site);
+    const payheroToken = ph.token;
+    const whose = ph.fallback ? ' (no own keys, using the default account)' : '';
     if (!payheroToken) return { status: 'off', detail: 'No API credentials set' };
     const t = withTimeout(TIMEOUT_MS);
     try {
@@ -80,9 +84,9 @@ export function checkPayhero() {
       if (res.status >= 500) return { status: 'down', detail: `HTTP ${res.status}` };
       return {
         status: 'live',
-        detail: env.PAYHERO_CHANNEL_ID
-          ? `Channel ${env.PAYHERO_CHANNEL_ID}`
-          : 'Authenticated, no channel set'
+        detail: (ph.channelId
+          ? `Channel ${ph.channelId}`
+          : 'Authenticated, no channel set') + whose
       };
     } finally { t.done(); }
   });
@@ -91,15 +95,15 @@ export function checkPayhero() {
 /* Not a dependency — the state of the deposits actually in flight. A
    payment pending for an hour means a callback never arrived, which is
    the failure worth catching early. */
-export function checkPayments() {
+export function checkPayments(site = null) {
   return timed(async () => {
     const hourAgo = new Date(Date.now() - 3600_000).toISOString();
-    const { data, error } = await admin
+    const { data, error } = await inSite(admin
       .from('payments')
       .select('id,status,created_at')
       .eq('status', 'pending')
       .lt('created_at', hourAgo)
-      .limit(50);
+      .limit(50), site);
     if (error) return { status: 'down', detail: error.message };
     const n = (data || []).length;
     return {
@@ -109,9 +113,9 @@ export function checkPayments() {
   });
 }
 
-export async function checkAll() {
+export async function checkAll(site = null) {
   const [supabase, payhero, sms, payments] = await Promise.all([
-    checkSupabase(), checkPayhero(), checkSms(), checkPayments()
+    checkSupabase(), checkPayhero(site), checkSms(site), checkPayments(site)
   ]);
   return { supabase, payhero, sms, payments };
 }
