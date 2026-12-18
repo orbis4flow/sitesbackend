@@ -62,9 +62,9 @@ const RULES = {
   USDT_NETWORK: 'TRC-20',
   MIN_USDT_MINOR: 1,               /* 0.01 USDT: technical floor only, the site sets the real minimum */
 
-  /* Render puts a proxy in front of the service, so the real client IP
-     arrives in X-Forwarded-For. Without this, rate limiting sees one
-     address for every request and throttles everybody at once. */
+  /* Render and Cloudflare add proxy hops. Rate limiters use
+     CF-Connecting-IP for the visitor address; this is the one trusted
+     hop used for req.ip when that header is unavailable. */
   TRUST_PROXY: 1,
   LOG_LEVEL: 'info'
 };

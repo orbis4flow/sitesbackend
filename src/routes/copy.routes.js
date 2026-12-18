@@ -12,6 +12,7 @@ import rateLimit from 'express-rate-limit';
 import { admin } from '../lib/supabase.js';
 import { requireAuth } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import { rateLimitIp } from '../middleware/rateLimit.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { events } from '../lib/events.js';
 import { newCopyKey } from '../lib/copyKey.js';
@@ -25,6 +26,7 @@ const keyLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: rateLimitIp,
   message: { error: { code: 'rate_limited', message: 'Too many attempts. Try again shortly.' } }
 });
 
@@ -78,6 +80,7 @@ const makeLimiter = rateLimit({
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: rateLimitIp,
   message: { error: { code: 'rate_limited', message: 'Too many attempts. Try again shortly.' } }
 });
 
